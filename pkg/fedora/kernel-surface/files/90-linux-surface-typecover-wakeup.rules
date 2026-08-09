@@ -1,0 +1,2 @@
+# Allow the Type Cover keyboard to wake the system from s2idle.
+ACTION=="add", SUBSYSTEM=="usb", ATTRS{product}=="Surface Type Cover", ATTR{power/wakeup}="enabled"
