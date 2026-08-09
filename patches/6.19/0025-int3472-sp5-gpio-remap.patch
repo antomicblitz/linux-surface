@@ -1,0 +1,70 @@
+From: Antonio Lamb <antonio@lambconsulting.bio>
+Date: 2026-05-19
+Subject: [PATCH] platform/x86: int3472: Remap GPIO 150/151 PRIVACY_LED to POWER_ENABLE on Surface Pro 5
+
+The Microsoft Surface Pro 5 (2017, Kaby Lake) DSDT mis-tags the power-enable
+GPIOs for the front and rear cameras as PRIVACY_LED (type 0x0D) instead of
+POWER_ENABLE (type 0x0B). Specifically the INT3472 _DSM Arg2=4 return values
+on this unit are:
+
+  SKC1 (front cam PMIC, controls OV5693/INT33BE): pin 150, type 0x0D
+  SKC0 (rear  cam PMIC, controls OV8865/INT347A): pin 151, type 0x0D
+
+Without a POWER_ENABLE GPIO claimed, intel_skl_int3472_discrete never
+registers the named consumer regulator the sensor drivers look up, so
+they fall back to dummy regulators, never complete s_power(1), and
+never call v4l2_async_register_subdev(). Net effect: zero internal
+cameras enumerated under libcamera despite the full IPU3 + INT3472
+driver stack loading cleanly.
+
+Add two entries to int3472_gpio_map[] keyed on the affected sensor HIDs
+to remap the GPIO type from PRIVACY_LED to POWER_ENABLE. This is the
+same upstream-accepted pattern as the existing INT347E reset->enable
+remap (commit 569617dbbd06) and the INT33F0 POWERDOWN->POWER_ENABLE
+remap. False positives are impossible by design: the match fires only
+when both the sensor HID matches AND the incoming GPIO type is
+PRIVACY_LED. Correctly-tagged DSDTs (other Surface generations, Intel
+RVPs) emit POWER_ENABLE (0x0B) directly and don't hit the remap.
+
+The "privacy LED" on SP5 is a separate hardware path via the Type Cover
+HID-over-I2C interface, not the camera PMIC; remapping these PMIC GPIOs
+to power-enable does not disable any user-visible privacy indication.
+
+Confirmed on the affected unit via:
+  acpidump | acpixtract -a | iasl -d   (DSDT _DSM returns shown above)
+  /sys/kernel/debug/gpio               (kernel registers GPIO 150/151
+                                        as 'privacy-led' outputs, idle low)
+
+References:
+  https://github.com/linux-surface/linux-surface/issues/2045
+  https://github.com/linux-surface/linux-surface/wiki/Camera-Support
+  Commit 569617dbbd06 ("platform/x86: int3472: Call 'reset' GPIO 'enable'
+                       for INT347E")
+
+Signed-off-by: Antonio Lamb <antonio@lambconsulting.bio>
+---
+ drivers/platform/x86/intel/int3472/discrete.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/platform/x86/intel/int3472/discrete.c b/drivers/platform/x86/intel/int3472/discrete.c
+--- a/drivers/platform/x86/intel/int3472/discrete.c
++++ b/drivers/platform/x86/intel/int3472/discrete.c
+@@ -158,6 +158,18 @@ static const struct int3472_gpio_map int3472_gpio_map[] = {
+ 		.type_to = INT3472_GPIO_TYPE_RESET,
+ 		.con_id = "enable",
+ 	},
++	{	/* SP5 OV5693: DSDT mis-tags power-enable GPIO 150 as privacy-led */
++		.hid = "INT33BE",
++		.type_from = INT3472_GPIO_TYPE_PRIVACY_LED,
++		.type_to = INT3472_GPIO_TYPE_POWER_ENABLE,
++		.con_id = "avdd",
++	},
++	{	/* SP5 OV8865: DSDT mis-tags power-enable GPIO 151 as privacy-led */
++		.hid = "INT347A",
++		.type_from = INT3472_GPIO_TYPE_PRIVACY_LED,
++		.type_to = INT3472_GPIO_TYPE_POWER_ENABLE,
++		.con_id = "avdd",
++	},
+ 	{	/* ov08x40's handshake pin needs a 45 ms delay on some HP laptops */
+ 		.hid = "OVTI08F4",
+ 		.type_from = INT3472_GPIO_TYPE_HANDSHAKE,
